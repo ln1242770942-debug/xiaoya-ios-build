@@ -224,6 +224,8 @@ enum YuketangAPI {
         let info = obj(d1)["data"] as? [String: Any] ?? [:]
         let sku = text(info["free_sku_id"])
         guard !sku.isEmpty else { return [] }
+        let realName = text(info["course_name"])
+        let displayName = realName.isEmpty ? courseName : realName
 
         let path = "/c27/online_courseware/course/classroom/\(classroomId)/\(sku)/todo_list/?client_type=web"
         let (s2, d2) = await req(path, extra: header)
@@ -242,7 +244,7 @@ enum YuketangAPI {
             let leaf = text(pick(r, ["leaf_id", "leafId", "leaf_type_id"]))
             return Homework(leafId: leaf,
                             classroomId: classroomId,
-                            courseName: courseName,
+                            courseName: displayName,
                             title: text(r["name"]),
                             deadlineMs: deadline,
                             publishedMs: i64(r["publish_time_ts"]),

@@ -314,7 +314,7 @@ struct YuketangTab: View {
                     }
                     .padding(S.card)
                 } else {
-                    TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                    TimelineView(.periodic(from: Date(), by: 60)) { ctx in
                         let now = Int64(ctx.date.timeIntervalSince1970 * 1000)
                         VStack(spacing: 0) {
                             if let first = items.first {
