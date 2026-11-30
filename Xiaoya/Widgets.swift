@@ -398,29 +398,35 @@ struct SegmentedBar<T: Hashable>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                let on = item.value == selection
-                Button {
-                    Haptic.tap()
-                    withAnimation(Motion.layout) { selection = item.value }
-                } label: {
-                    Text(item.label)
-                        .font(.xy(T.label, on ? .semibold : .medium))
-                        .monospacedDigit()
-                        .foregroundColor(on ? A.ink : A.stone)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background(on ? (A.isDark ? A.fill2 : A.card) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .shadow(color: on && !A.isDark ? Color.black.opacity(0.08) : .clear,
-                                radius: 3, x: 0, y: 1)
-                }
-                .buttonStyle(.plain)
+            ForEach(Array(items.enumerated()), id: \.offset) { entry in
+                segment(entry.element)
             }
         }
         .padding(3)
         .background(A.cardAlt)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    /// 单独拆出来，避免 SwiftUI 在 Release(-O) 下对整段 body 做类型检查超时。
+    private func segment(_ item: (value: T, label: String)) -> some View {
+        let on = item.value == selection
+        let bg: Color = on ? (A.isDark ? A.fill2 : A.card) : Color.clear
+        let shadow: Color = (on && !A.isDark) ? Color.black.opacity(0.08) : Color.clear
+        return Button {
+            Haptic.tap()
+            withAnimation(Motion.layout) { selection = item.value }
+        } label: {
+            Text(item.label)
+                .font(.xy(T.label, on ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundColor(on ? A.ink : A.stone)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(bg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: shadow, radius: 3, x: 0, y: 1)
+        }
+        .buttonStyle(.plain)
     }
 }
 
