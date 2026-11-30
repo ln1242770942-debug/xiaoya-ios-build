@@ -398,8 +398,8 @@ struct SegmentedBar<T: Hashable>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(Array(items.enumerated()), id: \.offset) { entry in
-                segment(entry.element)
+            ForEach(Array(items.indices), id: \.self) { i in
+                segment(value: items[i].value, label: items[i].label)
             }
         }
         .padding(3)
@@ -408,15 +408,15 @@ struct SegmentedBar<T: Hashable>: View {
     }
 
     /// 单独拆出来，避免 SwiftUI 在 Release(-O) 下对整段 body 做类型检查超时。
-    private func segment(_ item: (value: T, label: String)) -> some View {
-        let on = item.value == selection
+    private func segment(value: T, label: String) -> some View {
+        let on = value == selection
         let bg: Color = on ? (A.isDark ? A.fill2 : A.card) : Color.clear
         let shadow: Color = (on && !A.isDark) ? Color.black.opacity(0.08) : Color.clear
         return Button {
             Haptic.tap()
-            withAnimation(Motion.layout) { selection = item.value }
+            withAnimation(Motion.layout) { selection = value }
         } label: {
-            Text(item.label)
+            Text(label)
                 .font(.xy(T.label, on ? .semibold : .medium))
                 .monospacedDigit()
                 .foregroundColor(on ? A.ink : A.stone)
