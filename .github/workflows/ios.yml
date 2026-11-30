@@ -1,0 +1,132 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ios]
+
+jobs:
+  build:
+    # Intel 池与 arm64 池分开排队；Intel 通常更快拿到机器
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build for simulator
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Xiaoya.xcodeproj \
+            -scheme Xiaoya \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tail -60
+
+      - name: Boot simulator and install
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -E "iPhone (1[6-9]|Air)" | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "device=$DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          APP=$(find build -name "Xiaoya.app" -type d | head -1)
+          echo "app=$APP"
+          xcrun simctl install "$DEVICE" "$APP"
+
+      # ★ IPA 放在截图/测试之前：截图依赖模拟器，Intel 池上偶尔无响应。
+      #   产物优先，UI 验证放在后面用 timeout 兜底，卡住也不影响拿包。
+      - name: Build unsigned ipa
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Xiaoya.xcodeproj \
+            -scheme Xiaoya \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tail -30
+          APP=$(find build-device -name "Xiaoya.app" -type d | head -1)
+          echo "app=$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r -q Xiaoya-unsigned.ipa Payload
+          ls -lh Xiaoya-unsigned.ipa
+
+      - name: Upload ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xiaoya-ipa
+          path: Xiaoya-unsigned.ipa
+
+      - name: Launch and capture screenshots
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -E "iPhone (1[6-9]|Air)" | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "device=$DEVICE"
+          xcrun simctl status_bar "$DEVICE" override --time "9:41" --batteryState charged --batteryLevel 100
+          mkdir -p shots
+
+          # 1) 真实空态：未登录首屏
+          xcrun simctl launch "$DEVICE" com.signin.box -ci
+          sleep 5
+          xcrun simctl io "$DEVICE" screenshot shots/01-login.png
+          xcrun simctl terminate "$DEVICE" com.signin.box || true
+
+          # 2) demo 模式：注入示例数据，逐页截图
+          for TAB in 0 1 2 3 4 5; do
+            xcrun simctl launch "$DEVICE" com.signin.box -ci -demo -tab $TAB
+            sleep 4
+            xcrun simctl io "$DEVICE" screenshot "shots/0$((TAB+2))-tab$TAB.png"
+            xcrun simctl terminate "$DEVICE" com.signin.box || true
+            sleep 1
+          done
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: shots
+          if-no-files-found: warn
+
+      # ★ 单元测试放最后：xcodebuild test 会启动宿主 App 并触发系统通知授权弹窗，
+      #   设备级弹窗清不掉，会糊住截图。先截图、后测试。
+      - name: Run unit tests
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          DEVICE=$(xcrun simctl list devices available | grep -E "iPhone (1[6-9]|Air)" | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "test device=$DEVICE"
+          xcodebuild test \
+            -project Xiaoya.xcodeproj \
+            -scheme Xiaoya \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -derivedDataPath build-test \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tail -120

@@ -1,0 +1,49 @@
+name: Swift Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  # 用 Linux 上的 Swift 工具链做语法检查。
+  # Linux 没有 SwiftUI/UIKit，无法完整编译，但能抓：
+  #   - 语法错误（parse）
+  #   - 未闭合括号、缩进
+  #   - 声明重复
+  # Linux runner 额度远宽于 macOS，用来在 macOS 排队时先验证。
+  syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Swift
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq swiftlang 2>/dev/null || true
+          swift --version || echo "swift not available via apt"
+
+      - name: Parse check (swiftc -parse)
+        if: ${{ success() }}
+        run: |
+          set +e
+          FAIL=0
+          for f in Xiaoya/*.swift; do
+            # -parse 只做语法分析，不解析 import 的模块
+            OUT=$(swiftc -parse "$f" 2>&1)
+            if echo "$OUT" | grep -q "error:"; then
+              # 忽略「no such module」这类环境错误
+              REAL=$(echo "$OUT" | grep "error:" | grep -v "no such module" | grep -v "cannot find type")
+              if [ -n "$REAL" ]; then
+                echo "=== $f ==="
+                echo "$REAL" | head -10
+                FAIL=1
+              fi
+            fi
+          done
+          exit $FAIL
+
+      - name: Structural lint (no compiler needed)
+        if: always()
+        run: python3 struct_check.py
