@@ -154,9 +154,8 @@ enum NxAPI {
         }
     }
 
-    /// 业务请求（带 token，401 自动续期一次）
-    private static func bizGet(_ path: String) async -> [String: Any] {
-        let url = biz + path
+    /// 业务请求（带 token，401 自动静默重登一次）
+    private static func authedGet(_ url: String) async -> [String: Any] {
         var (code, obj, _) = await step(url, token: Store.shared.accessToken, origin: hostApp)
         let needRefresh = code == 401
             || (obj["message"] as? String ?? "").contains("未登录")
@@ -172,6 +171,15 @@ enum NxAPI {
             }
         }
         return obj
+    }
+
+    private static func bizGet(_ path: String) async -> [String: Any] {
+        await authedGet(biz + path)
+    }
+
+    /// jx-stat 服务的读接口（作业/任务统计）
+    private static func statGet(_ path: String) async -> [String: Any] {
+        await authedGet(hostApp + "/api/jx-stat" + path)
     }
 
     /// ★ 签到类请求只发一次，绝不能因为"返回体为空"就重发。
@@ -442,6 +450,44 @@ enum NxAPI {
             "group_id": groupId, "course_id": courseId, "check_type": checkType,
         ]
         return toResult(await bizPost("/register/one_click/check_in", body))
+    }
+    // ==================== 作业 / 任务 ====================
+
+    struct NxTask: Identifiable, Equatable {
+        var id: String
+        var groupId: String
+        var courseName: String
+        var title: String
+        var startMs: Int64
+        var endMs: Int64
+        var type: Int
+    }
+
+    private static func isoMs(_ v: Any?) -> Int64 {
+        guard let s = v as? String, !s.isEmpty else { return 0 }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return Int64(d.timeIntervalSince1970 * 1000) }
+        if let d = ISO8601DateFormatter().date(from: s) { return Int64(d.timeIntervalSince1970 * 1000) }
+        return 0
+    }
+
+    /// 未完成任务（作业/测练）。只认绝对时间 end_time，倒计时在本地算。
+    static func unfinishedTasks() async -> [NxTask] {
+        let j = await statGet("/group/task/un_finish")
+        guard ok(j), let arr = j["data"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { o -> NxTask? in
+            guard xInt(o["type"], -1) == 7 else { return nil }   // 7 = 作业/测练
+            let end = isoMs(o["end_time"])
+            guard end > 0 else { return nil }
+            return NxTask(id: xStr(o["id"]),
+                          groupId: xStr(o["group_id"]),
+                          courseName: xStr(o["group_name"], "星火慕课"),
+                          title: xStr(o["name"], "未命名作业"),
+                          startMs: isoMs(o["start_time"]),
+                          endMs: end,
+                          type: xInt(o["type"], 7))
+        }.sorted { $0.endMs < $1.endMs }
     }
 }
 

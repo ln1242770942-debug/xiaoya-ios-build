@@ -45,6 +45,16 @@ final class HomeworkTests: XCTestCase {
         XCTAssertEqual(HomeworkBoard.nearest([a, b, expired])?.leafId, "b")
     }
 
+    /// 雨课堂在课判定：只认 basic-info 的真实时间窗，半夜不能把旧课当在课
+    func testYuketangLiveWindow() {
+        let start: Int64 = 1_800_000_000_000
+        let end = start + 3_600_000
+        XCTAssertTrue(YuketangAPI.isLiveWindow(start, end, now: start + 60_000))
+        XCTAssertTrue(YuketangAPI.isLiveWindow(start, end, now: start - 10 * 60_000))
+        XCTAssertFalse(YuketangAPI.isLiveWindow(start, end, now: end + 20 * 60_000))
+        XCTAssertFalse(YuketangAPI.isLiveWindow(0, 0, now: start))
+    }
+
     /// 演示样例必须是 3 条，且按截止时间升序展示
     func testDemoSamplesSorted() {
         let s = Demo.homeworkSamples

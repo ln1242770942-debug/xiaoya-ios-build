@@ -80,6 +80,39 @@ enum HomeworkBoard {
         }
     }
 
+    /// 小雅（星火慕课）作业提醒：同样是 3 天 / 1 天 / 3 小时 / 30 分钟四个节点。
+    static func scheduleNxAlerts(_ items: [NxAPI.NxTask]) {
+        guard !Demo.enabled, !Demo.ciMode else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { pending in
+            let old = pending.map(\.identifier).filter { $0.hasPrefix("nx_hw_") }
+            if !old.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: old)
+            }
+            let now = Date().timeIntervalSince1970
+            let points: [(tag: String, seconds: TimeInterval, phrase: String)] = [
+                ("3d", 3 * 86_400, "还有 3 天"),
+                ("1d", 86_400, "还有 1 天"),
+                ("3h", 3 * 3_600, "还有 3 小时"),
+                ("30m", 1_800, "还有 30 分钟"),
+            ]
+            for item in items {
+                let fireBase = Double(item.endMs) / 1000
+                for p in points {
+                    let delta = fireBase - p.seconds - now
+                    guard delta > 60 else { continue }
+                    let content = UNMutableNotificationContent()
+                    content.title = "小雅作业快截止了 · \(item.courseName)"
+                    content.body = "《\(item.title)》\(p.phrase)（\(deadlineText(item.endMs)) 截止）"
+                    content.sound = .default
+                    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delta, repeats: false)
+                    let id = "nx_hw_\(item.groupId)_\(item.id)_\(p.tag)"
+                    center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+                }
+            }
+        }
+    }
+
     /// 正在倒计时的最近一条（用于首页/横幅提示）
     static func nearest(_ items: [YuketangAPI.Homework]) -> YuketangAPI.Homework? {
         let now = Int64(Date().timeIntervalSince1970 * 1000)

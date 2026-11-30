@@ -7,6 +7,22 @@ enum Demo {
         CommandLine.arguments.contains("-demo")
     }
 
+    /// 截图用的小雅作业样例
+    static var nxTaskSamples: [NxAPI.NxTask] {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        return [
+            NxAPI.NxTask(id: "7101671258105865459", groupId: "7054335054524212568",
+                         courseName: "文献检索与科技论文写作", title: "结课小论文定稿提交",
+                         startMs: now - 30 * 86_400_000, endMs: now + 35 * 60_000, type: 7),
+            NxAPI.NxTask(id: "7122102865383916807", groupId: "7054335055858001392",
+                         courseName: "机器学习", title: "期末大作业",
+                         startMs: now - 4 * 86_400_000, endMs: now + 10 * 86_400_000, type: 7),
+            NxAPI.NxTask(id: "7116931140484612011", groupId: "7054335054524212568",
+                         courseName: "文献检索与科技论文写作", title: "作业4：完成毕业论文大纲撰写",
+                         startMs: now - 11 * 86_400_000, endMs: now + 30 * 86_400_000, type: 7),
+        ]
+    }
+
     /// 截图用的作业样例（只统计「作业 + 仅计分」）
     static var homeworkSamples: [YuketangAPI.Homework] {
         let now = Int64(Date().timeIntervalSince1970 * 1000)

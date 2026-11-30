@@ -279,13 +279,16 @@ enum YuketangAPI {
     ///     ④ 课程列表 → 逐课查今日课堂日志（type==14）→ 判断是否在进行中
     static func onLesson() async -> DetectResult {
         var authFailed = false
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
 
-        // ①②③ 先走平台现成的"在课"接口
+        // ①②③ 平台现成的"在课"接口。注意：它们也可能返回已经结束的课堂（缓存/延迟），
+        // 所以每一条都要用 lesson/basic-info 的时间窗复核，不能拿到就当正在上课。
         let sources: [(String, String)] = [
             ("/api/v3/classroom/on-lesson-upcoming-exam", "onLessonClassrooms"),
             ("/api/v3/classroom/on-lesson", "onLessonClassrooms"),
             ("/v/course_meta/on_lesson_courses", "on_lessons"),
         ]
+        var found: [OnLesson] = []
         for (path, key) in sources {
             let (status, data) = await req(path)
             guard status == 200 else { continue }
@@ -296,27 +299,63 @@ enum YuketangAPI {
                 authFailed = true
                 continue
             }
-            if let payload = root["data"] as? [String: Any],
-               let rows = payload[key] as? [[String: Any]] {
-                let parsed = rows.compactMap(parseLesson)
-                if !parsed.isEmpty {
-                    return DetectResult(lessons: parsed, code: code, msg: msg, via: path)
+            guard let payload = root["data"] as? [String: Any],
+                  let rows = payload[key] as? [[String: Any]] else { continue }
+            for row in rows {
+                guard var les = parseLesson(row) else { continue }
+                // 没有时间窗就查 basic-info；查不到就不展示（宁可少显示，不虚报在上课）
+                if les.startMs <= 0 || les.endMs <= les.startMs,
+                   let w = await lessonWindow(lessonId: les.lessonId) {
+                    les.startMs = w.start
+                    les.endMs = w.end
+                }
+                guard les.startMs > 0, les.endMs > les.startMs,
+                      isLiveWindow(les.startMs, les.endMs, now: now) else { continue }
+                if !found.contains(where: { $0.lessonId == les.lessonId }) {
+                    found.append(les)
                 }
             }
         }
 
+        if !found.isEmpty {
+            return DetectResult(lessons: found, code: 0, msg: "", via: "on-lesson(validated)")
+        }
         if authFailed {
             return DetectResult(lessons: [], code: 50000, msg: "UNAUTHENTICATED", via: "on-lesson")
         }
 
-        // ④ 兜底：扫课程列表 + 今日课堂日志
+        // ④ 兜底：扫课程列表 + 今日课堂日志（必须用 courseware_id + basic-info 时间窗复核）
         let scanned = await scanCoursesForLiveLesson()
         return DetectResult(lessons: scanned, code: 0, msg: "", via: "course-scan")
     }
 
+    /// 正在上课的时间窗：开课前 20 分钟 ~ 下课后 10 分钟。
+    /// 超出这个范围一律不算"正在上课"，避免半夜显示两门课还在上。
+    static func isLiveWindow(_ start: Int64, _ end: Int64, now: Int64) -> Bool {
+        guard start > 0, end > start else { return false }
+        return now >= start - 20 * 60_000 && now <= end + 10 * 60_000
+    }
+
+    /// 单场课堂的起止时间（basic-info）。拿不到返回 nil。
+    private static func lessonWindow(lessonId: String) async -> (start: Int64, end: Int64)? {
+        let (status, data) = await req("/api/v3/classroom-report/lesson/basic-info?lesson_id=\(lessonId)")
+        guard status == 200 else { return nil }
+        let d = obj(data)["data"] as? [String: Any] ?? [:]
+        let s = i64(d["start"])
+        let e = i64(d["end"])
+        guard s > 0, e > s else { return nil }
+        return (s, e)
+    }
+
+    /// 已知课堂已结束（仅当 basic-info 明确给了 end 且已超 10 分钟）。
+    /// 查不到时间窗时返回 false（不拦，避免误杀）。
+    static func lessonEnded(lessonId: String) async -> Bool {
+        guard let w = await lessonWindow(lessonId: lessonId) else { return false }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        return now > w.end + 10 * 60_000
+    }
+
     /// 逐门课查今日课堂，找出正在进行的。
-    /// 判断依据：日志里 type==14 的记录，且它对应的课堂还在进行中
-    /// （用 lesson basic-info 的 start/end 判窗口，拿不到就用「今天 + 未出勤」近似）。
     nonisolated private static func scanCoursesForLiveLesson() async -> [OnLesson] {
         let list = await courses()
         guard !list.isEmpty else { return [] }
@@ -324,29 +363,23 @@ enum YuketangAPI {
         var out: [OnLesson] = []
         let now = Int64(Date().timeIntervalSince1970 * 1000)
 
-        // 并发查，但限制在 6 门以内，避免把平台打烦
         await withTaskGroup(of: OnLesson?.self) { group in
             for c in list.prefix(6) {
                 group.addTask { () -> OnLesson? in
-                    let lessons = await recentLessons(classroomId: c.classroomId, limit: 3)
+                    let lessons = await recentLessons(classroomId: c.classroomId, limit: 5)
                     for l in lessons {
-                        // 有明确时间窗就按时窗判
-                        if l.endMs > l.startMs {
-                            if l.startMs - 20 * 60_000 <= now && now <= l.endMs + 30 * 60_000 {
-                                return OnLesson(lessonId: l.lessonId,
-                                                classroomId: c.classroomId,
-                                                courseName: c.name.isEmpty ? l.name : c.name,
-                                                startMs: l.startMs,
-                                                endMs: l.endMs)
-                            }
-                            continue
+                        var s = l.startMs
+                        var e = l.endMs
+                        if s <= 0 || e <= s, let w = await lessonWindow(lessonId: l.lessonId) {
+                            s = w.start
+                            e = w.end
                         }
-                        // 没时间窗：今天的记录就先当作候选
+                        guard s > 0, e > s, isLiveWindow(s, e, now: now) else { continue }
                         return OnLesson(lessonId: l.lessonId,
                                         classroomId: c.classroomId,
                                         courseName: c.name.isEmpty ? l.name : c.name,
-                                        startMs: 0,
-                                        endMs: 0)
+                                        startMs: s,
+                                        endMs: e)
                     }
                     return nil
                 }
@@ -366,7 +399,7 @@ enum YuketangAPI {
     }
 
     /// 某门课最近的课堂（type==14 = 一次上课记录）
-    private static func recentLessons(classroomId: String, limit: Int = 3) async -> [LessonRow] {
+    private static func recentLessons(classroomId: String, limit: Int = 5) async -> [LessonRow] {
         let (status, data) = await req(
             "/v2/api/web/logs/learn/\(classroomId)?actype=-1&page=0&offset=20&sort=-1"
         )
@@ -380,14 +413,14 @@ enum YuketangAPI {
         var out: [LessonRow] = []
         for r in rows {
             guard Int(i64(r["type"])) == 14 else { continue }
-            let lid = text(pick(r, ["lesson_id", "lessonId", "id"]))
+            // ★ courseware_id 才是 lesson_id；活动 id 不是，拿去签到会 LESSON_DELETED
+            let lid = text(pick(r, ["courseware_id", "coursewareId", "lesson_id", "lessonId"]))
             guard !lid.isEmpty else { continue }
-            // 只要今天的
-            let ts = i64(pick(r, ["created_at", "createdAt", "start_time", "startTime", "time"]))
-            if ts > 0 {
-                let tag = Store.dateTag(ms: ts > 1_800_000_000_000 ? ts : ts * 1000)
-                if tag != today { continue }
-            }
+            // ★ 日志字段是 create_time（毫秒），之前用 created_at 取不到 → 不过滤日期 → 半夜也显示在课
+            let ts = i64(pick(r, ["create_time", "created_at", "createdAt", "start_time", "startTime", "time"]))
+            guard ts > 0 else { continue }
+            let tag = Store.dateTag(ms: ts > 1_800_000_000_000 ? ts : ts * 1000)
+            guard tag == today else { continue }
             out.append(LessonRow(
                 lessonId: lid,
                 name: text(pick(r, ["title", "name", "course_name"])),
@@ -400,7 +433,7 @@ enum YuketangAPI {
     }
 
     private static func parseLesson(_ d: [String: Any]) -> OnLesson? {
-        let lid = text(pick(d, ["lesson_id", "lessonId"]))
+        let lid = text(pick(d, ["lesson_id", "lessonId", "courseware_id", "coursewareId"]))
         guard !lid.isEmpty else { return nil }
         let cid = text(pick(d, ["classroom_id", "classroomId", "id"]))
         var name = text(pick(d, ["course_name", "courseName", "classroomName", "name", "title"]))

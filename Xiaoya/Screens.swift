@@ -138,6 +138,12 @@ struct SignCenterView: View {
 // ============================================================
 struct SignTab: View {
     @EnvironmentObject var vm: AppModel
+    @Environment(\.openURL) private var openURL
+
+    /// 小雅（星火慕课）作业预警
+    @State private var nxTasks: [NxAPI.NxTask] = []
+    @State private var nxLoading = false
+    @State private var nxSyncedAt: Date? = nil
 
     var body: some View {
         ScrollView {
@@ -166,6 +172,9 @@ struct SignTab: View {
                 TimetableReadyBar(onGoTimetable: { vm.navTab = 1 })
                 TodayCard(onOpenTimetable: { vm.navTab = 1 })
 
+                // ③.5 小雅作业预警（仅未完成的作业/测练）
+                nxHomeworkCard
+
                 // ④ 扫描策略（按时段 / 全天）
                 scanStrategySection
 
@@ -183,7 +192,177 @@ struct SignTab: View {
         .refreshable {
             Haptic.tap()
             await vm.scanRound()
+            await loadNxTasks()
         }
+        .task { await loadNxTasks() }
+    }
+
+    // ---------------- 小雅作业预警 ----------------
+
+    private var nxTaskItems: [NxAPI.NxTask] {
+        if Demo.enabled && nxTasks.isEmpty { return Demo.nxTaskSamples }
+        return nxTasks
+    }
+
+    private var nxHomeworkCard: some View {
+        let items = nxTaskItems
+        return VStack(alignment: .leading, spacing: S.s) {
+            HStack {
+                Text("作业预警")
+                    .font(.xy(T.label, .medium))
+                    .foregroundColor(A.stone)
+                    .padding(.horizontal, 4)
+                Spacer()
+                if nxLoading {
+                    ProgressView().scaleEffect(0.6).padding(.trailing, 4)
+                } else {
+                    Button {
+                        Haptic.tap()
+                        Task { await loadNxTasks() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(A.stone)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                }
+            }
+
+            Panel {
+                if items.isEmpty {
+                    HStack(spacing: S.s) {
+                        Image(systemName: "checkmark.seal")
+                            .font(.system(size: 18))
+                            .foregroundColor(A.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(nxLoading ? "正在查询作业…" : "没有待完成的作业")
+                                .font(.xy(T.body, .medium))
+                                .foregroundColor(A.ink)
+                            Text("来自星火慕课的作业 / 测练任务")
+                                .font(.xy(T.caption))
+                                .foregroundColor(A.stone)
+                        }
+                        Spacer()
+                    }
+                    .padding(S.card)
+                } else {
+                    TimelineView(.periodic(from: Date(), by: 60)) { ctx in
+                        let now = Int64(ctx.date.timeIntervalSince1970 * 1000)
+                        VStack(spacing: 0) {
+                            nxTaskHero(items[0], now: now)
+                            ForEach(Array(items.dropFirst().prefix(3))) { item in
+                                Sep(startInset: S.card)
+                                nxTaskRow(item, now: now)
+                            }
+                        }
+                    }
+                    if let at = nxSyncedAt {
+                        Text("上次同步 " + TimeText.hm(Int64(at.timeIntervalSince1970 * 1000)))
+                            .font(.xy(T.micro))
+                            .foregroundColor(A.stone)
+                            .padding(.horizontal, S.card)
+                            .padding(.bottom, 8)
+                    }
+                }
+            }
+        }
+    }
+
+    private func nxColor(_ urgency: Int) -> Color {
+        switch urgency {
+        case 2: return A.red
+        case 1: return A.orange
+        case 3: return A.stone
+        default: return A.green
+        }
+    }
+
+    private func nxTaskHero(_ item: NxAPI.NxTask, now: Int64) -> some View {
+        let u = HomeworkBoard.urgency(item.endMs, now: now)
+        return Button {
+            if let u = URL(string: "https://nxist.ai-augmented.com/app/jx-web/mycourse/\(item.groupId)") {
+                openURL(u)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(item.courseName)
+                        .font(.xy(T.micro, .medium))
+                        .foregroundColor(A.stone)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(HomeworkBoard.deadlineText(item.endMs) + " 截止")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(A.stone)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(item.title)
+                        .font(.xy(17, .bold))
+                        .foregroundColor(A.ink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 8)
+                    Text(HomeworkBoard.left(item.endMs, now: now))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(nxColor(u))
+                        .monospacedDigit()
+                }
+                Text(u >= 2 ? "快到截止时间了，尽快提交" : "点此打开课程")
+                    .font(.xy(T.micro))
+                    .foregroundColor(u >= 2 ? A.red : A.stone)
+            }
+            .padding(S.card)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func nxTaskRow(_ item: NxAPI.NxTask, now: Int64) -> some View {
+        let u = HomeworkBoard.urgency(item.endMs, now: now)
+        return Button {
+            if let u = URL(string: "https://nxist.ai-augmented.com/app/jx-web/mycourse/\(item.groupId)") {
+                openURL(u)
+            }
+        } label: {
+            HStack(spacing: S.s) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .font(.xy(T.body, .medium))
+                        .foregroundColor(A.ink)
+                        .lineLimit(1)
+                    Text(item.courseName + " · " + HomeworkBoard.deadlineText(item.endMs) + " 截止")
+                        .font(.xy(T.micro))
+                        .foregroundColor(A.stone)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(HomeworkBoard.left(item.endMs, now: now))
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(nxColor(u))
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, S.card)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func loadNxTasks() async {
+        if Demo.enabled {
+            await MainActor.run { nxTasks = Demo.nxTaskSamples; nxSyncedAt = Date() }
+            return
+        }
+        guard !Store.shared.accessToken.isEmpty else { return }
+        await MainActor.run { nxLoading = true }
+        let rows = await NxAPI.unfinishedTasks()
+        await MainActor.run {
+            nxTasks = rows
+            nxSyncedAt = Date()
+            nxLoading = false
+        }
+        HomeworkBoard.scheduleNxAlerts(rows)
     }
 
     // ---------------- 主控仪表卡 ----------------

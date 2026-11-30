@@ -627,6 +627,15 @@ struct YuketangTab: View {
         Haptic.impact()
         defer { busyId = "" }
 
+        // 二次校验：basic-info 明确已下课的，不再发签到请求
+        if await YuketangAPI.lessonEnded(lessonId: les.lessonId) {
+            let r = YuketangAPI.SignResult(ok: false, code: -2,
+                                           msg: "这节课已经结束，签到入口已关闭",
+                                           via: "precheck")
+            results[les.lessonId] = r
+            return r
+        }
+
         var last = YuketangAPI.SignResult(ok: false, code: -1, msg: "无可用路径", via: "")
 
         // ① 一键签到
