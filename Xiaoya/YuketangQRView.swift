@@ -18,6 +18,7 @@ struct YuketangQRView: View {
     @State private var lessonId = ""
     @State private var ticker: Timer?
     @State private var tickCount = 0
+    @State private var showScanner = false
 
     var body: some View {
         NavigationStack {
@@ -53,7 +54,19 @@ struct YuketangQRView: View {
                 }
             }
             .onDisappear { ticker?.invalidate(); ticker = nil }
-            .onChange(of: picked) { _, item in
+            .sheet(isPresented: $showScanner) {
+            QRScanSheet(
+                onTicket: { tk in
+                    showScanner = false
+                    adopt(tk)
+                    if !tk.expired {
+                        Task { await submit(tk) }
+                    }
+                },
+                onCancel: { showScanner = false }
+            )
+        }
+        .onChange(of: picked) { _, item in
                 guard let item else { return }
                 Task { await loadImage(item) }
             }
@@ -106,6 +119,28 @@ struct YuketangQRView: View {
     private var inputCard: some View {
         SectionPanel("识别来源") {
             VStack(alignment: .leading, spacing: S.m) {
+                Button {
+                    Haptic.tap()
+                    showScanner = true
+                } label: {
+                    HStack(spacing: S.s) {
+                        Image(systemName: "camera.viewfinder")
+                            .foregroundColor(A.green)
+                        Text("打开相机扫码（10 秒时效）")
+                            .foregroundColor(A.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(A.stone)
+                    }
+                    .font(.xy(T.body, .medium))
+                    .padding(.horizontal, 12)
+                    .frame(height: 46)
+                    .background(A.cardAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: S.radiusControl, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
                 PhotosPicker(selection: $picked, matching: .images) {
                     HStack(spacing: S.s) {
                         Image(systemName: "photo.on.rectangle")
@@ -222,16 +257,11 @@ struct YuketangQRView: View {
     private func submit(_ t: YuketangQR.Ticket) async {
         submitting = true
         defer { submitting = false }
-        let payload: [String: Any] = ["ticket": t.c, "t": t.t, "s": t.s]
-
-        var last = YuketangAPI.SignResult(ok: false, code: -1, msg: "无可用路径", via: "")
-        for src in [14, 21, 5, 1] {
-            last = await YuketangAPI.checkin(lessonId: lessonId, source: src, ticket: payload)
-            if last.ok { break }
-            if last.code == YuketangAPI.CODE_LESSON_END { break }
-        }
+        let dyn = YuketangAPI.DynamicQR(c: t.c, t: t.t, s: t.s)
+        var last = await YuketangAPI.checkinQR(dyn, lessonId: lessonId)
         if last.ok {
-            let v = await YuketangAPI.studentDetail(lessonId: lessonId, classroomId: "")
+            let cid = lessons.first(where: { $0.lessonId == lessonId })?.classroomId ?? ""
+            let v = await YuketangAPI.studentDetail(lessonId: lessonId, classroomId: cid)
             last.verified = (v.valid == 1)
             Haptic.success()
         }

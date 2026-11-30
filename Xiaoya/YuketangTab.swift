@@ -650,12 +650,7 @@ struct YuketangTab: View {
         if !last.ok, last.code == YuketangAPI.CODE_DYNAMIC_QR {
             statusHint = "正在获取动态签到码…"
             if let dyn = await YuketangAPI.fetchDynamicQR(lessonId: les.lessonId) {
-                let tk: [String: Any] = ["ticket": dyn.c, "t": dyn.t, "s": dyn.s]
-                for src in [14, 21, 5, 1] {
-                    last = await YuketangAPI.checkin(lessonId: les.lessonId, source: src, ticket: tk)
-                    if last.ok { break }
-                    if last.code == YuketangAPI.CODE_LESSON_END { break }
-                }
+                last = await YuketangAPI.checkinQR(dyn, lessonId: les.lessonId)
                 if !last.ok {
                     last.msg = "动态码提交失败：\(last.msg)"
                 }

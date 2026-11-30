@@ -6,6 +6,7 @@ import SwiftUI
 struct TimetableView: View {
     @EnvironmentObject var vm: AppModel
     @State private var showTermDialog = false
+    @State private var showGrades = false
     @State private var onlyToday = true
     @State private var weekOffset = 0
 
@@ -44,6 +45,7 @@ struct TimetableView: View {
             else { await vm.syncTimetable() }
         }
         .sheet(isPresented: $showTermDialog) { termSheet }
+        .sheet(isPresented: $showGrades) { GradesView() }
     }
 
     // ---------------- 顶部标题 + 快捷作息/开学日 ----------------
@@ -57,6 +59,24 @@ struct TimetableView: View {
             Spacer()
 
             if !Store.shared.jwCache.isEmpty {
+                Button {
+                    Haptic.tap()
+                    showGrades = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "graduationcap")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("成绩")
+                            .font(.xy(T.caption, .medium))
+                    }
+                    .foregroundColor(A.graphite)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(A.cardAlt)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(PressableStyle())
+
                 Button {
                     Haptic.tap()
                     Store.shared.summerTime.toggle()

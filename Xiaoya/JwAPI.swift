@@ -404,6 +404,67 @@ enum JwAPI {
         return (1, 2)
     }
 
+    // ==================== 成绩 ====================
+
+    struct Grade: Identifiable, Equatable {
+        var id: String
+        var course: String
+        var credits: Double
+        var score: String
+        var gpa: Double
+        var year: String
+        var term: String
+        var category: String
+        var teacher: String
+        var exam: String
+
+        var numericScore: Double? {
+            Double(score.trimmingCharacters(in: .whitespaces))
+        }
+    }
+
+    private static func str(_ v: Any?) -> String {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    /// 全校成绩单（xnm/xqm 留空 = 全部学年学期）
+    static func grades() async -> (list: [Grade]?, msg: String) {
+        let nd = Int(Date().timeIntervalSince1970 * 1000)
+        let form = "xnm=&xqm=&kzm=&_search=false&nd=\(nd)"
+            + "&queryModel.showCount=500&queryModel.currentPage=1"
+            + "&queryModel.sortName=&queryModel.sortOrder=asc"
+        let (code, body) = await follow(
+            portal + "/jwglxt/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005",
+            method: "POST", form: form)
+        if code == 302 || (body.isEmpty && code != 200) {
+            return (nil, "教务会话已失效，请重新登录教务")
+        }
+        if body.contains("j_username") { return (nil, "登录已过期，请重新登录教务") }
+        guard let data = body.data(using: .utf8),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = j["items"] as? [[String: Any]] else {
+            return (nil, "没有查到成绩，可能是登录失效，请重试")
+        }
+        let list = items.compactMap { o -> Grade? in
+            let name = str(o["kcmc"]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return nil }
+            return Grade(
+                id: str(o["key"]),
+                course: name,
+                credits: Double(str(o["xf"])) ?? 0,
+                score: str(o["cj"]),
+                gpa: Double(str(o["jd"])) ?? 0,
+                year: str(o["xnmmc"]),
+                term: str(o["xqmmc"]),
+                category: str(o["kcxzmc"]),
+                teacher: str(o["jsxm"]),
+                exam: str(o["khfsmc"]))
+        }
+        return (list, list.isEmpty ? "没有查到成绩" : "")
+    }
+
     // ==================== 作息 ====================
     static func majorSection(_ section: Int) -> Int { ((max(section, 1) - 1) / 2) + 1 }
 

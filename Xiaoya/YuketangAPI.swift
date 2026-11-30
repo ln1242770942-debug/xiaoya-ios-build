@@ -100,6 +100,7 @@ enum YuketangAPI {
     private static func req(_ path: String,
                             method: String = "GET",
                             body: [String: Any]? = nil,
+                            form: [String: String]? = nil,
                             extra: [String: String] = [:]) async -> (status: Int, data: Data?) {
         guard let url = URL(string: path.hasPrefix("http") ? path : host + path) else { return (0, nil) }
         var r = URLRequest(url: url, timeoutInterval: 10)
@@ -119,6 +120,10 @@ enum YuketangAPI {
         if let b = body {
             r.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             r.httpBody = try? JSONSerialization.data(withJSONObject: b)
+        } else if let f = form {
+            r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
+            r.httpBody = Data(f.map { "\($0.key)=\(enc($0.value))" }.joined(separator: "&").utf8)
         }
         do {
             let (data, resp) = try await URLSession.shared.data(for: r)
@@ -469,6 +474,31 @@ enum YuketangAPI {
         return parseSign(status: status, data: data, via: "lesson/checkin·src\(source)")
     }
 
+    /// 动态二维码：与 Android SignEngine.signByQr 完全同构的五种组合。
+    /// 官方入口是 source=14 **不带 lessonId**，先试它；再试带 lessonId 的 14 / 21 / 5 / 1。
+    static func checkinQR(_ ticket: DynamicQR, lessonId: String) async -> SignResult {
+        let combos: [(src: Int, withLesson: Bool)] = [
+            (14, false), (14, true), (21, true), (5, true), (1, true),
+        ]
+        var last = SignResult(ok: false, code: -1, msg: "无可用路径", via: "")
+        for combo in combos {
+            var body: [String: Any] = [
+                "source": combo.src,
+                "ticket": ticket.c,
+                "t": ticket.t,
+                "s": ticket.s,
+            ]
+            if combo.withLesson { body["lessonId"] = lessonId }
+            let (status, data) = await req("/api/v3/lesson/checkin", method: "POST", body: body)
+            let r = parseSign(status: status, data: data,
+                              via: "qr-s\(combo.src)" + (combo.withLesson ? "+lid" : ""))
+            if r.ok { return r }
+            if r.code == CODE_LESSON_END { return r }
+            last = r
+        }
+        return last
+    }
+
     /// 路径 2：课堂暗号（5 位码）
     static func checkinInvite(code: String) async -> SignResult {
         let (status, data) = await req("/api/v3/lesson/notkn/checkin",
@@ -480,10 +510,11 @@ enum YuketangAPI {
     /// 路径 3：旧接口（带 Referer + X-CSRFToken）
     static func checkinLegacy(lessonId: String, classroomId: String) async -> SignResult {
         let referer = host + "/v2/web/studentLog/\(classroomId)"
+        // 旧 Django 接口：form 编码 + X-CSRFToken，字段名是 lesson_id / invite_code / source
         let (status, data) = await req("/api/lesson/web_check_in",
                                        method: "POST",
-                                       body: ["lessonId": lessonId, "source": 1],
-                                       extra: ["Referer": referer])
+                                       form: ["lesson_id": lessonId, "invite_code": "", "source": "14"],
+                                       extra: ["Referer": referer, "X-CSRFToken": csrfToken])
         return parseSign(status: status, data: data, via: "lesson/web_check_in")
     }
 
