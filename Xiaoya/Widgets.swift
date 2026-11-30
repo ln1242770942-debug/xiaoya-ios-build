@@ -392,9 +392,9 @@ struct PageHeader: View {
 // ============================================================
 //  原生风格分段条
 // ============================================================
-struct SegmentedBar<T: Hashable>: View {
-    var items: [(value: T, label: String)]
-    @Binding var selection: T
+struct SegmentedBar<V: Hashable>: View {
+    var items: [(value: V, label: String)]
+    @Binding var selection: V
 
     var body: some View {
         HStack(spacing: 4) {
@@ -408,7 +408,7 @@ struct SegmentedBar<T: Hashable>: View {
     }
 
     /// 单独拆出来，避免 SwiftUI 在 Release(-O) 下对整段 body 做类型检查超时。
-    private func segment(value: T, label: String) -> some View {
+    private func segment(value: V, label: String) -> some View {
         let on = value == selection
         let bg: Color = on ? (A.isDark ? A.fill2 : A.card) : Color.clear
         let shadow: Color = (on && !A.isDark) ? Color.black.opacity(0.08) : Color.clear
