@@ -1,0 +1,7 @@
+build/
+build-device/
+shoots/
+shots/
+DerivedData/
+*.xcuserstate
+
