@@ -480,23 +480,30 @@ enum YuketangAPI {
         let combos: [(src: Int, withLesson: Bool)] = [
             (14, false), (14, true), (21, true), (5, true), (1, true),
         ]
-        var last = SignResult(ok: false, code: -1, msg: "无可用路径", via: "")
-        for combo in combos {
-            var body: [String: Any] = [
-                "source": combo.src,
-                "ticket": ticket.c,
-                "t": ticket.t,
-                "s": ticket.s,
-            ]
-            if combo.withLesson { body["lessonId"] = lessonId }
-            let (status, data) = await req("/api/v3/lesson/checkin", method: "POST", body: body)
-            let r = parseSign(status: status, data: data,
-                              via: "qr-s\(combo.src)" + (combo.withLesson ? "+lid" : ""))
-            if r.ok { return r }
-            if r.code == CODE_LESSON_END { return r }
-            last = r
+        // 10 秒时效：五种组合并发抢，谁先 code=0 用谁（与 Android signByQr 一致）
+        var got: [(Int, SignResult)] = []
+        await withTaskGroup(of: (Int, SignResult).self) { group in
+            for (idx, combo) in combos.enumerated() {
+                group.addTask {
+                    var body: [String: Any] = [
+                        "source": combo.src,
+                        "ticket": ticket.c,
+                        "t": ticket.t,
+                        "s": ticket.s,
+                    ]
+                    if combo.withLesson { body["lessonId"] = lessonId }
+                    let (status, data) = await req("/api/v3/lesson/checkin", method: "POST", body: body)
+                    let r = parseSign(status: status, data: data,
+                                      via: "qr-s\(combo.src)" + (combo.withLesson ? "+lid" : ""))
+                    return (idx, r)
+                }
+            }
+            for await item in group { got.append(item) }
         }
-        return last
+        got.sort { $0.0 < $1.0 }
+        if let ok = got.first(where: { $0.1.ok }) { return ok.1 }
+        if let end = got.first(where: { $0.1.code == CODE_LESSON_END }) { return end.1 }
+        return got.first?.1 ?? SignResult(ok: false, code: -1, msg: "无可用路径", via: "")
     }
 
     /// 路径 2：课堂暗号（5 位码）
