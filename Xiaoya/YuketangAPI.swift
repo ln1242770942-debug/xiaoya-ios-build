@@ -401,6 +401,7 @@ enum YuketangAPI {
                     }
                     return nil
                 }
+            }
             for await r in group {
                 if let r { out.append(r) }
             }
