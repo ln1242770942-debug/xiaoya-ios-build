@@ -71,6 +71,11 @@ struct YuketangTab: View {
         .task {
             if configured { await refresh() }
             else if Demo.enabled { await refreshHomework() }
+            // 前台每 30 秒刷新一次在课状态（即使自动签到关闭，也不会停在旧状态）
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if configured { await lightRefresh() }
+            }
         }
         .onAppear {
             if configured && autoOn { startAuto() }
@@ -594,6 +599,21 @@ struct YuketangTab: View {
             ok: true,
             detail: r.lessons.isEmpty ? "无进行中的课" : "发现 \(r.lessons.count) 个"
         ))
+    }
+
+    /// 轻量刷新：只更新在课状态，不写日志
+    private func lightRefresh() async {
+        guard configured, !authExpired else { return }
+        let r = await YuketangAPI.onLesson()
+        if r.unauthenticated {
+            await MainActor.run { authExpired = true; onLessons = [] }
+            return
+        }
+        await MainActor.run {
+            onLessons = r.lessons
+            detectVia = r.via
+            lastChecked = Int64(Date().timeIntervalSince1970 * 1000)
+        }
     }
 
     /// 拉「未完成 + 计分」作业并重排提醒

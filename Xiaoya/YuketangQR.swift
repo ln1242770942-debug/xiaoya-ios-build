@@ -20,7 +20,7 @@ enum YuketangQR {
         /// 时效按 `t` 与服务端对齐；t 可能是毫秒也可能是秒
         var issuedAt: Date? {
             guard let n = Double(t) else { return nil }
-            let sec = n > 1_800_000_000_000 ? n / 1000 : n
+            let sec = n > 10_000_000_000 ? n / 1000 : n
             return Date(timeIntervalSince1970: sec)
         }
 

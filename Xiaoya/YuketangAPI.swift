@@ -437,7 +437,7 @@ enum YuketangAPI {
             // ★ 日志字段是 create_time（毫秒），之前用 created_at 取不到 → 不过滤日期 → 半夜也显示在课
             let ts = i64(pick(r, ["create_time", "created_at", "createdAt", "start_time", "startTime", "time"]))
             guard ts > 0 else { continue }
-            let tag = Store.dateTag(ms: ts > 1_800_000_000_000 ? ts : ts * 1000)
+            let tag = Store.dateTag(ms: ts > 10_000_000_000 ? ts : ts * 1000)
             guard tag == today else { continue }
             out.append(LessonRow(
                 lessonId: lid,
