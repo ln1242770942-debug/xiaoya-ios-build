@@ -286,8 +286,8 @@ enum YuketangAPI {
         var authFailed = false
         let now = Int64(Date().timeIntervalSince1970 * 1000)
 
-        // ①②③ 平台现成的"在课"接口。注意：它们也可能返回已经结束的课堂（缓存/延迟），
-        // 所以每一条都要用 lesson/basic-info 的时间窗复核，不能拿到就当正在上课。
+        // ①②③ 平台自己的在课接口，实时状态，直接信。
+        // 只有带明确 start/end 且已超出窗口的才过滤（防缓存残留）。
         let sources: [(String, String)] = [
             ("/api/v3/classroom/on-lesson-upcoming-exam", "onLessonClassrooms"),
             ("/api/v3/classroom/on-lesson", "onLessonClassrooms"),
@@ -307,15 +307,11 @@ enum YuketangAPI {
             guard let payload = root["data"] as? [String: Any],
                   let rows = payload[key] as? [[String: Any]] else { continue }
             for row in rows {
-                guard var les = parseLesson(row) else { continue }
-                // 没有时间窗就查 basic-info；查不到就不展示（宁可少显示，不虚报在上课）
-                if les.startMs <= 0 || les.endMs <= les.startMs,
-                   let w = await lessonWindow(lessonId: les.lessonId) {
-                    les.startMs = w.start
-                    les.endMs = w.end
+                guard let les = parseLesson(row) else { continue }
+                if les.startMs > 0, les.endMs > les.startMs,
+                   !isLiveWindow(les.startMs, les.endMs, now: now) {
+                    continue
                 }
-                guard les.startMs > 0, les.endMs > les.startMs,
-                      isLiveWindow(les.startMs, les.endMs, now: now) else { continue }
                 if !found.contains(where: { $0.lessonId == les.lessonId }) {
                     found.append(les)
                 }
@@ -323,41 +319,54 @@ enum YuketangAPI {
         }
 
         if !found.isEmpty {
-            return DetectResult(lessons: found, code: 0, msg: "", via: "on-lesson(validated)")
+            return DetectResult(lessons: found, code: 0, msg: "", via: "on-lesson")
         }
         if authFailed {
             return DetectResult(lessons: [], code: 50000, msg: "UNAUTHENTICATED", via: "on-lesson")
         }
 
-        // ④ 兜底：扫课程列表 + 今日课堂日志（必须用 courseware_id + basic-info 时间窗复核）
+        // ④ 兜底：扫课程列表 + 今日课堂日志
         let scanned = await scanCoursesForLiveLesson()
         return DetectResult(lessons: scanned, code: 0, msg: "", via: "course-scan")
     }
 
+    /// 单场课堂状态：
+    ///   .live        = 平台返回 LESSON_ON(50030)，正在上课（此时 basic-info 还没有 data）
+    ///   .window(s,e) = 已有起止数据，用时窗判断
+    ///   .unknown     = 查不到
+    enum LessonState {
+        case live
+        case window(Int64, Int64)
+        case unknown
+    }
+
+    private static func lessonState(_ lessonId: String) async -> LessonState {
+        let (status, data) = await req("/api/v3/classroom-report/lesson/basic-info?lesson_id=\(lessonId)")
+        guard status == 200 else { return .unknown }
+        let root = obj(data)
+        let code = Int(i64(root["code"]))
+        // ★ 实测：正在上课时 basic-info 返回 50030 LESSON_ON、data=null；
+        //   下课后才给 start/end。之前拿不到时间窗就丢掉在课课堂，导致「上课了不显示」。
+        if code == 50030 { return .live }
+        guard code == 0, let d = root["data"] as? [String: Any] else { return .unknown }
+        let s = i64(d["start"])
+        let e = i64(d["end"])
+        guard s > 0, e > s else { return .unknown }
+        return .window(s, e)
+    }
+
     /// 正在上课的时间窗：开课前 20 分钟 ~ 下课后 10 分钟。
-    /// 超出这个范围一律不算"正在上课"，避免半夜显示两门课还在上。
     static func isLiveWindow(_ start: Int64, _ end: Int64, now: Int64) -> Bool {
         guard start > 0, end > start else { return false }
         return now >= start - 20 * 60_000 && now <= end + 10 * 60_000
     }
 
-    /// 单场课堂的起止时间（basic-info）。拿不到返回 nil。
-    private static func lessonWindow(lessonId: String) async -> (start: Int64, end: Int64)? {
-        let (status, data) = await req("/api/v3/classroom-report/lesson/basic-info?lesson_id=\(lessonId)")
-        guard status == 200 else { return nil }
-        let d = obj(data)["data"] as? [String: Any] ?? [:]
-        let s = i64(d["start"])
-        let e = i64(d["end"])
-        guard s > 0, e > s else { return nil }
-        return (s, e)
-    }
-
     /// 已知课堂已结束（仅当 basic-info 明确给了 end 且已超 10 分钟）。
-    /// 查不到时间窗时返回 false（不拦，避免误杀）。
     static func lessonEnded(lessonId: String) async -> Bool {
-        guard let w = await lessonWindow(lessonId: lessonId) else { return false }
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        return now > w.end + 10 * 60_000
+        if case .window(_, let e) = await lessonState(lessonId) {
+            return Int64(Date().timeIntervalSince1970 * 1000) > e + 10 * 60_000
+        }
+        return false
     }
 
     /// 逐门课查今日课堂，找出正在进行的。
@@ -373,22 +382,25 @@ enum YuketangAPI {
                 group.addTask { () -> OnLesson? in
                     let lessons = await recentLessons(classroomId: c.classroomId, limit: 5)
                     for l in lessons {
-                        var s = l.startMs
-                        var e = l.endMs
-                        if s <= 0 || e <= s, let w = await lessonWindow(lessonId: l.lessonId) {
-                            s = w.start
-                            e = w.end
+                        switch await lessonState(l.lessonId) {
+                        case .live:
+                            return OnLesson(lessonId: l.lessonId,
+                                            classroomId: c.classroomId,
+                                            courseName: c.name.isEmpty ? l.name : c.name,
+                                            startMs: 0, endMs: 0)
+                        case .window(let s, let e):
+                            if isLiveWindow(s, e, now: now) {
+                                return OnLesson(lessonId: l.lessonId,
+                                                classroomId: c.classroomId,
+                                                courseName: c.name.isEmpty ? l.name : c.name,
+                                                startMs: s, endMs: e)
+                            }
+                        case .unknown:
+                            continue
                         }
-                        guard s > 0, e > s, isLiveWindow(s, e, now: now) else { continue }
-                        return OnLesson(lessonId: l.lessonId,
-                                        classroomId: c.classroomId,
-                                        courseName: c.name.isEmpty ? l.name : c.name,
-                                        startMs: s,
-                                        endMs: e)
                     }
                     return nil
                 }
-            }
             for await r in group {
                 if let r { out.append(r) }
             }
