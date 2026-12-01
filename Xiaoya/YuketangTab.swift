@@ -583,7 +583,7 @@ struct YuketangTab: View {
         loading = false
         lastChecked = Int64(Date().timeIntervalSince1970 * 1000)
 
-        if r.unauthenticated || r.code == 50000 {
+        if r.unauthenticated || r.code == 50000 || r.code == 401 {
             authExpired = true
             onLessons = []
             return

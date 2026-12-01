@@ -109,7 +109,6 @@ enum YuketangAPI {
         r.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         r.setValue("zh-CN", forHTTPHeaderField: "Accept-Language")
         r.setValue("ykt", forHTTPHeaderField: "xtbz")
-        r.setValue("v2", forHTTPHeaderField: "desktop-v")
         r.setValue("desktop", forHTTPHeaderField: "X-Client")
         r.setValue(host, forHTTPHeaderField: "Origin")
         r.setValue(host + "/v2/web/index", forHTTPHeaderField: "Referer")
@@ -266,7 +265,10 @@ enum YuketangAPI {
         var via: String = ""
 
         var unauthenticated: Bool {
-            code == 50000 || msg.uppercased().contains("UNAUTHENTICATED")
+            code == 50000 || code == 401
+                || msg.uppercased().contains("UNAUTHENTICATED")
+                || msg.contains("登录失效")
+                || msg.contains("重新登录")
         }
         /// 真·没课：接口明确成功但列表为空
         var noClass: Bool { lessons.isEmpty && !unauthenticated && ok }
@@ -300,7 +302,7 @@ enum YuketangAPI {
             let root = obj(data)
             let code = Int(i64(root["code"]))
             let msg = text(root["msg"])
-            if code == 50000 || msg.uppercased().contains("UNAUTHENTICATED") {
+            if code == 50000 || code == 401 || msg.uppercased().contains("UNAUTHENTICATED") || msg.contains("登录失效") {
                 authFailed = true
                 continue
             }
