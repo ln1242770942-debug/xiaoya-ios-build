@@ -140,6 +140,12 @@ struct SignTab: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.openURL) private var openURL
 
+    /// 小雅（星火慕课）正在上课
+    @State private var nxLive: [NxAPI.LiveCourse] = []
+    @State private var nxLiveLoading = false
+    @State private var nxSigning = ""
+    @State private var nxSignMsg: [String: String] = [:]
+
     /// 小雅（星火慕课）作业预警
     @State private var nxTasks: [NxAPI.NxTask] = []
     @State private var nxLoading = false
@@ -154,6 +160,9 @@ struct SignTab: View {
 
                 // ① 主控仪表卡：开关 + 三项核心遥测 + 立即检查（三合一焦点）
                 monitorHeroCard
+
+                // ①.5 星火慕课·正在上课（老师开课后显示，同雨课堂同款窗口）
+                nxLiveSection
 
                 // ② 异常/漏签提醒（仅在需要处理时出现）
                 StatusBanners(
@@ -193,8 +202,161 @@ struct SignTab: View {
             Haptic.tap()
             await vm.scanRound()
             await loadNxTasks()
+            await loadNxLive()
         }
-        .task { await loadNxTasks() }
+        .task {
+            await loadNxTasks()
+            await loadNxLive()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if vm.loggedIn { await loadNxLive() }
+            }
+        }
+    }
+
+    // ---------------- 星火慕课·正在上课 ----------------
+
+    private var nxLiveSection: some View {
+        VStack(alignment: .leading, spacing: S.s) {
+            HStack {
+                Text("正在上课")
+                    .font(.xy(T.label, .medium))
+                    .foregroundColor(A.stone)
+                    .padding(.horizontal, 4)
+                Spacer()
+                if nxLiveLoading {
+                    ProgressView().scaleEffect(0.6).padding(.trailing, 4)
+                } else {
+                    Button {
+                        Haptic.tap()
+                        Task { await loadNxLive() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(A.stone)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                }
+            }
+
+            Panel {
+                if nxLiveLoading && nxLive.isEmpty {
+                    HStack(spacing: S.s) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("正在检测课堂…")
+                            .font(.xy(T.body, .medium))
+                            .foregroundColor(A.graphite)
+                        Spacer()
+                    }
+                    .padding(S.card)
+                } else if nxLive.isEmpty {
+                    HStack(spacing: S.s) {
+                        Image(systemName: "book.closed")
+                            .font(.system(size: 18))
+                            .foregroundColor(A.stone)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("当前无课")
+                                .font(.xy(T.body, .medium))
+                                .foregroundColor(A.ink)
+                            Text("老师开启课堂后会显示在这里")
+                                .font(.xy(T.caption))
+                                .foregroundColor(A.stone)
+                        }
+                        Spacer()
+                    }
+                    .padding(S.card)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(nxLive.enumerated()), id: \.offset) { i, c in
+                            if i > 0 { Sep(startInset: S.card) }
+                            nxLiveRow(c)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func nxLiveRow(_ c: NxAPI.LiveCourse) -> some View {
+        let reg = c.current
+        return HStack(alignment: .center, spacing: S.s) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(c.name)
+                        .font(.xy(T.h2, .semibold))
+                        .foregroundColor(A.ink)
+                        .lineLimit(2)
+                    Pill(text: "正在上课", fg: A.green, bg: A.greenSoft)
+                }
+                if let reg {
+                    Text("签到方式：\(nxTypeName(reg.signInType))" + (reg.createdAt > 0 ? " · " + TimeText.hm(reg.createdAt) : ""))
+                        .font(.xy(T.caption))
+                        .foregroundColor(A.stone)
+                } else {
+                    Text("老师已开课，暂未发签到")
+                        .font(.xy(T.caption))
+                        .foregroundColor(A.orange)
+                }
+                if let msg = nxSignMsg[c.id], !msg.isEmpty {
+                    Text(msg)
+                        .font(.xy(T.micro))
+                        .foregroundColor(msg.contains("成功") ? A.green : A.red)
+                }
+            }
+            Spacer(minLength: 8)
+            if let reg {
+                ContentButton(title: nxSigning == c.id ? "签到中…" : "一键签到",
+                              style: .filled, size: .compact) {
+                    Task { await signNxLive(c, reg) }
+                }
+                .disabled(nxSigning == c.id)
+            }
+        }
+        .padding(S.card)
+    }
+
+    private func nxTypeName(_ t: Int) -> String {
+        switch t {
+        case 1: return "二维码"
+        case 2: return "一键"
+        case 3: return "定位"
+        default: return "未知"
+        }
+    }
+
+    private func loadNxLive() async {
+        guard !Store.shared.accessToken.isEmpty else { return }
+        await MainActor.run { nxLiveLoading = true }
+        let rows = await NxAPI.liveCourses()
+        await MainActor.run {
+            nxLive = rows
+            nxLiveLoading = false
+        }
+    }
+
+    private func signNxLive(_ c: NxAPI.LiveCourse, _ reg: NxAPI.Register) async {
+        nxSigning = c.id
+        nxSignMsg[c.id] = ""
+        defer { nxSigning = "" }
+        var r: NxAPI.SignResult
+        switch reg.signInType {
+        case 2:
+            r = await NxAPI.oneClick(groupId: c.groupId, courseId: c.courseId, checkType: 7)
+        case 1:
+            let code = await NxAPI.freshCode(groupId: c.groupId, courseId: c.courseId, registerId: reg.id)
+            if code.isEmpty {
+                nxSignMsg[c.id] = "取码失败，稍后重试"
+                return
+            }
+            r = await NxAPI.signByCode(groupId: c.groupId, courseId: c.courseId, code: code, checkType: 4)
+        default:
+            nxSignMsg[c.id] = "定位签到暂不支持"
+            return
+        }
+        nxSignMsg[c.id] = r.ok ? "签到成功" : (r.msg.isEmpty ? "签到失败" : r.msg)
+        if r.ok { Haptic.success() }
+        await loadNxLive()
     }
 
     // ---------------- 小雅作业预警 ----------------

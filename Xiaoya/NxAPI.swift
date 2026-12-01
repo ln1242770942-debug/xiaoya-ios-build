@@ -414,6 +414,40 @@ enum NxAPI {
         return OpenCourse(courseId: cid, signingRegister: regs)
     }
 
+    /// 当前正在上课的课堂：getOpenCourse 的 data 带 id 才算开课
+    /// （实测：未开课时只有 {signing_register:[]}，没有 id）
+    struct LiveCourse: Identifiable, Equatable {
+        var id: String { groupId }
+        var groupId: String
+        var courseId: String
+        var name: String
+        var registers: [Register]
+
+        var current: Register? {
+            registers.filter { $0.status == 1 }.max { $0.createdAt < $1.createdAt }
+        }
+    }
+
+    static func liveCourses() async -> [LiveCourse] {
+        let list = await courses()
+        guard !list.isEmpty else { return [] }
+        var out: [LiveCourse] = []
+        await withTaskGroup(of: LiveCourse?.self) { group in
+            for c in list {
+                group.addTask {
+                    guard let open = await openCourse(groupId: c.groupId),
+                          !open.courseId.isEmpty else { return nil }
+                    return LiveCourse(groupId: c.groupId,
+                                      courseId: open.courseId,
+                                      name: c.name,
+                                      registers: open.signingRegister)
+                }
+            }
+            for await item in group { if let item { out.append(item) } }
+        }
+        return out.sorted { $0.name < $1.name }
+    }
+
     static func registers(groupId: String, courseId: String) async -> [Register] {
         let j = await bizGet("/course/register/list?group_id=\(groupId)&course_id=\(courseId)")
         guard let arr = j["data"] as? [[String: Any]] else { return [] }
