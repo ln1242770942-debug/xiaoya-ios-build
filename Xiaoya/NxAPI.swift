@@ -454,6 +454,31 @@ enum NxAPI {
         return arr.compactMap { parseRegister($0, fallbackCourseId: courseId, defaultStatus: 0) }
     }
 
+    /// 我作为学生参与过的签到记录（register/student）
+    struct MyRegister: Identifiable, Equatable {
+        var id: String { registerId }
+        var registerId: String
+        var status: Int          // 1=已签到（其余按未签到处理）
+        var className: String
+    }
+
+    static func myRegisters(groupId: String) async -> [MyRegister] {
+        let j = await bizGet("/register/student?group_id=\(groupId)")
+        guard let arr = j["data"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { o -> MyRegister? in
+            let rid = xStr(o["register_id"])
+            guard !rid.isEmpty else { return nil }
+            return MyRegister(registerId: rid,
+                              status: xInt(o["status"], 0),
+                              className: xStr(o["class_name"]))
+        }
+    }
+
+    /// 某个签到实例我的真实状态：1=已签到，nil=查不到/未签到
+    static func myStatus(groupId: String, registerId: String) async -> Int? {
+        await myRegisters(groupId: groupId).first { $0.registerId == registerId }?.status
+    }
+
     static func freshCode(groupId: String, courseId: String, registerId: String) async -> String {
         let j = await bizGet("/register/QRCode?group_id=\(groupId)&course_id=\(courseId)&register_id=\(registerId)")
         return (j["data"] as? [String: Any])?["code"] as? String ?? ""

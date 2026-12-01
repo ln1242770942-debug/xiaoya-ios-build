@@ -145,6 +145,7 @@ struct SignTab: View {
     @State private var nxLiveLoading = false
     @State private var nxSigning = ""
     @State private var nxSignMsg: [String: String] = [:]
+    @State private var nxLiveStatus: [String: Int] = [:]
 
     /// 小雅（星火慕课）作业预警
     @State private var nxTasks: [NxAPI.NxTask] = []
@@ -306,11 +307,15 @@ struct SignTab: View {
             }
             Spacer(minLength: 8)
             if let reg {
-                ContentButton(title: nxSigning == c.id ? "签到中…" : "一键签到",
-                              style: .filled, size: .compact) {
-                    Task { await signNxLive(c, reg) }
+                if nxLiveStatus[reg.id] == 1 {
+                    Pill(text: "已签到", fg: A.green, bg: A.greenSoft)
+                } else {
+                    ContentButton(title: nxSigning == c.id ? "签到中…" : "一键签到",
+                                  style: .filled, size: .compact) {
+                        Task { await signNxLive(c, reg) }
+                    }
+                    .disabled(nxSigning == c.id)
                 }
-                .disabled(nxSigning == c.id)
             }
         }
         .padding(S.card)
@@ -329,8 +334,15 @@ struct SignTab: View {
         guard !Store.shared.accessToken.isEmpty else { return }
         await MainActor.run { nxLiveLoading = true }
         let rows = await NxAPI.liveCourses()
+        var st: [String: Int] = [:]
+        for c in rows {
+            if let reg = c.current, let s = await NxAPI.myStatus(groupId: c.groupId, registerId: reg.id) {
+                st[reg.id] = s
+            }
+        }
         await MainActor.run {
             nxLive = rows
+            nxLiveStatus = st
             nxLiveLoading = false
         }
     }
@@ -339,23 +351,43 @@ struct SignTab: View {
         nxSigning = c.id
         nxSignMsg[c.id] = ""
         defer { nxSigning = "" }
+
+        // 先查真实签到状态：已签到就直接显示，绝不重复提交
+        if let s = await NxAPI.myStatus(groupId: c.groupId, registerId: reg.id), s == 1 {
+            nxSignMsg[c.id] = "已签到"
+            await loadNxLive()
+            return
+        }
+
         var r: NxAPI.SignResult
         switch reg.signInType {
         case 2:
             r = await NxAPI.oneClick(groupId: c.groupId, courseId: c.courseId, checkType: 7)
+            if !r.ok { r = await NxAPI.oneClick(groupId: c.groupId, courseId: c.courseId, checkType: 6) }
         case 1:
             let code = await NxAPI.freshCode(groupId: c.groupId, courseId: c.courseId, registerId: reg.id)
             if code.isEmpty {
-                nxSignMsg[c.id] = "取码失败，稍后重试"
+                nxSignMsg[c.id] = "取不到签到码（可能已关闭）"
+                await loadNxLive()
                 return
             }
-            r = await NxAPI.signByCode(groupId: c.groupId, courseId: c.courseId, code: code, checkType: 4)
+            // ★ check_type 必须用 1（App 扫码通道）；4 是 web 输码通道，会被“不允许签到码签到”拒绝
+            r = await NxAPI.signByCode(groupId: c.groupId, courseId: c.courseId, code: code, checkType: 1)
         default:
             nxSignMsg[c.id] = "定位签到暂不支持"
             return
         }
-        nxSignMsg[c.id] = r.ok ? "签到成功" : (r.msg.isEmpty ? "签到失败" : r.msg)
-        if r.ok { Haptic.success() }
+
+        // 提交后再查一次真实状态：以平台记录为准
+        let after = await NxAPI.myStatus(groupId: c.groupId, registerId: reg.id)
+        if after == 1 {
+            nxSignMsg[c.id] = "签到成功"
+            Haptic.success()
+        } else if r.ok {
+            nxSignMsg[c.id] = "已提交，待平台确认"
+        } else {
+            nxSignMsg[c.id] = r.msg.isEmpty ? "签到失败" : r.msg
+        }
         await loadNxLive()
     }
 
